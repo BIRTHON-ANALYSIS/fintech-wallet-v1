@@ -1,0 +1,13 @@
+function Loading({ message = "Loading..." }) {
+  return (
+    <div
+      className="flex items-center justify-center gap-3 py-10 text-slate-500"
+      role="status"
+    >
+      <div className="h-5 w-5 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" />
+      <span>{message}</span>
+    </div>
+  );
+}
+
+export default Loading;

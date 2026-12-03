@@ -79,6 +79,20 @@ REDIS_URL = env(
     default="redis://127.0.0.1:6379/1"
 )
 
+
+FINANCIAL_ENGINE_BASE_URL = env(
+    "FINANCIAL_ENGINE_BASE_URL",
+    default="http://127.0.0.1:8081",
+).rstrip("/")
+
+FINANCIAL_ENGINE_SERVICE_TOKEN = env(
+    "FINANCIAL_ENGINE_SERVICE_TOKEN",
+    default="",
+)
+
+
+
+
 # Database
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 

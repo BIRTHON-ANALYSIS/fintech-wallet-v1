@@ -16,35 +16,48 @@ var (
 	ErrInvalidTransferCommand = errors.New(
 		"invalid transfer command",
 	)
+
 	ErrDestinationBalanceOverflow = errors.New(
 		"destination wallet balance overflow",
 	)
 )
 
-// MemoryRepository is a temporary in-memory implementation
-// of the financial repository.
+// MemoryRepository is an in-memory implementation of the
+// financial repository.
 //
-// It is useful for development, but it is not persistent storage.
+// It is useful for development and testing.
+// It is NOT persistent storage.
 type MemoryRepository struct {
 	mu sync.RWMutex
 
-	wallets       map[string]domain.Wallet
-	transactions  map[string]domain.Transaction
-	ledgerEntries map[string][]domain.LedgerEntry
-	idempotency   map[string]domain.IdempotencyRecord
+	wallets               map[string]domain.Wallet
+	walletByOwnerCurrency map[string]string
+	transactions          map[string]domain.Transaction
+	ledgerEntries         map[string][]domain.LedgerEntry
+	idempotency           map[string]domain.IdempotencyRecord
 }
 
+// NewMemoryRepository creates and initializes the repository.
 func NewMemoryRepository() *MemoryRepository {
 	return &MemoryRepository{
-		wallets:       make(map[string]domain.Wallet),
-		transactions:  make(map[string]domain.Transaction),
-		ledgerEntries: make(map[string][]domain.LedgerEntry),
-		idempotency:   make(map[string]domain.IdempotencyRecord),
+		wallets:               make(map[string]domain.Wallet),
+		walletByOwnerCurrency: make(map[string]string),
+		transactions:          make(map[string]domain.Transaction),
+		ledgerEntries:         make(map[string][]domain.LedgerEntry),
+		idempotency:           make(map[string]domain.IdempotencyRecord),
 	}
 }
 
+// walletOwnerCurrencyKey creates a consistent lookup key
+// for a user's wallet in a particular currency.
+func walletOwnerCurrencyKey(userID, currency string) string {
+	return strings.TrimSpace(userID) + ":" +
+		strings.ToUpper(strings.TrimSpace(currency))
+}
+
 // AddWallet adds a wallet to the in-memory repository.
-// This is intended for development setup and demonstrations.
+//
+// This method is intended for development setup and tests.
 func (r *MemoryRepository) AddWallet(
 	wallet domain.Wallet,
 ) error {
@@ -63,11 +76,79 @@ func (r *MemoryRepository) AddWallet(
 		return errors.New("wallet already exists")
 	}
 
+	ownerKey := walletOwnerCurrencyKey(
+		wallet.UserID,
+		wallet.Currency,
+	)
+
+	if _, exists := r.walletByOwnerCurrency[ownerKey]; exists {
+		return errors.New(
+			"user already has a wallet in this currency",
+		)
+	}
+
 	r.wallets[wallet.ID] = wallet
+	r.walletByOwnerCurrency[ownerKey] = wallet.ID
+
 	return nil
 }
 
+// CreateWallet creates a wallet.
+//
+// If the user already has a wallet in the requested currency,
+// the existing wallet is returned instead of creating another one.
+func (r *MemoryRepository) CreateWallet(
+	ctx context.Context,
+	wallet domain.Wallet,
+) (domain.Wallet, error) {
+	if r == nil {
+		return domain.Wallet{}, errors.New("repository is nil")
+	}
+
+	if err := ctx.Err(); err != nil {
+		return domain.Wallet{}, err
+	}
+
+	if err := wallet.Validate(); err != nil {
+		return domain.Wallet{}, err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	ownerKey := walletOwnerCurrencyKey(
+		wallet.UserID,
+		wallet.Currency,
+	)
+
+	// Return the existing wallet if this user already
+	// has one in the requested currency.
+	if existingID, exists := r.walletByOwnerCurrency[ownerKey]; exists {
+		existingWallet, walletExists := r.wallets[existingID]
+
+		if !walletExists {
+			return domain.Wallet{}, errors.New(
+				"wallet ownership index is inconsistent",
+			)
+		}
+
+		return existingWallet, nil
+	}
+
+	// Prevent duplicate wallet IDs.
+	if _, exists := r.wallets[wallet.ID]; exists {
+		return domain.Wallet{}, errors.New("wallet already exists")
+	}
+
+	r.wallets[wallet.ID] = wallet
+	r.walletByOwnerCurrency[ownerKey] = wallet.ID
+
+	return wallet, nil
+}
+
 // GetWallet returns a snapshot of a wallet.
+//
+// This method is retained for existing development code.
 func (r *MemoryRepository) GetWallet(
 	walletID string,
 ) (domain.Wallet, error) {
@@ -77,6 +158,62 @@ func (r *MemoryRepository) GetWallet(
 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+
+	wallet, exists := r.wallets[walletID]
+	if !exists {
+		return domain.Wallet{}, ports.ErrNotFound
+	}
+
+	return wallet, nil
+}
+
+// FindWalletByID retrieves a wallet using its ID.
+func (r *MemoryRepository) FindWalletByID(
+	ctx context.Context,
+	walletID string,
+) (domain.Wallet, error) {
+	if r == nil {
+		return domain.Wallet{}, errors.New("repository is nil")
+	}
+
+	if err := ctx.Err(); err != nil {
+		return domain.Wallet{}, err
+	}
+
+	return r.GetWallet(strings.TrimSpace(walletID))
+}
+
+// FindWalletByUserAndCurrency retrieves a user's wallet
+// for a particular currency.
+func (r *MemoryRepository) FindWalletByUserAndCurrency(
+	ctx context.Context,
+	userID string,
+	currency string,
+) (domain.Wallet, error) {
+	if r == nil {
+		return domain.Wallet{}, errors.New("repository is nil")
+	}
+
+	if err := ctx.Err(); err != nil {
+		return domain.Wallet{}, err
+	}
+
+	userID = strings.TrimSpace(userID)
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+
+	if userID == "" || currency == "" {
+		return domain.Wallet{}, ports.ErrNotFound
+	}
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	ownerKey := walletOwnerCurrencyKey(userID, currency)
+
+	walletID, exists := r.walletByOwnerCurrency[ownerKey]
+	if !exists {
+		return domain.Wallet{}, ports.ErrNotFound
+	}
 
 	wallet, exists := r.wallets[walletID]
 	if !exists {
@@ -126,8 +263,8 @@ func (r *MemoryRepository) GetLedgerEntries(
 
 // TransferTx performs the complete transfer while holding a lock.
 //
-// In production, the equivalent work must be performed inside
-// a database transaction with appropriate wallet-row locking.
+// In production, the equivalent work is performed inside a
+// PostgreSQL transaction with appropriate wallet-row locking.
 func (r *MemoryRepository) TransferTx(
 	ctx context.Context,
 	command ports.TransferCommand,
@@ -165,7 +302,6 @@ func (r *MemoryRepository) TransferTx(
 			return domain.Transaction{}, ports.ErrIdempotencyConflict
 		}
 
-		// A completed matching request returns its original result.
 		if existing.Status == domain.IdempotencyCompleted &&
 			existing.TransactionID != "" {
 			transaction, exists := r.transactions[existing.TransactionID]
@@ -187,7 +323,7 @@ func (r *MemoryRepository) TransferTx(
 		return domain.Transaction{}, ports.ErrNotFound
 	}
 
-	// Validate the actual stored wallets, not caller-supplied balances.
+	// Validate the actual stored wallets.
 	if err := domain.ValidateTransfer(
 		source,
 		destination,
@@ -196,16 +332,20 @@ func (r *MemoryRepository) TransferTx(
 		switch {
 		case errors.Is(err, domain.ErrInsufficientFunds):
 			return domain.Transaction{}, ports.ErrInsufficientFunds
+
 		case errors.Is(err, domain.ErrWalletNotActive):
 			return domain.Transaction{}, ports.ErrWalletNotActive
+
 		case errors.Is(err, domain.ErrCurrencyMismatch):
 			return domain.Transaction{}, ports.ErrCurrencyMismatch
+
 		default:
 			return domain.Transaction{}, err
 		}
 	}
 
-	// Verify that the supplied entries form the expected balanced transfer.
+	// Verify that the supplied entries form the expected
+	// balanced transfer.
 	entries := append(
 		[]domain.LedgerEntry(nil),
 		command.Entries...,
@@ -232,6 +372,7 @@ func (r *MemoryRepository) TransferTx(
 		switch {
 		case entry.Side == domain.Debit &&
 			entry.AccountID == source.ID:
+
 			if seenDebit {
 				return domain.Transaction{}, ErrInvalidTransferCommand
 			}
@@ -239,6 +380,7 @@ func (r *MemoryRepository) TransferTx(
 
 		case entry.Side == domain.Credit &&
 			entry.AccountID == destination.ID:
+
 			if seenCredit {
 				return domain.Transaction{}, ErrInvalidTransferCommand
 			}
@@ -259,7 +401,7 @@ func (r *MemoryRepository) TransferTx(
 		return domain.Transaction{}, ErrDestinationBalanceOverflow
 	}
 
-	// Prepare the new state before changing the stored wallets.
+	// Prepare the new state before changing stored wallets.
 	now := time.Now().UTC()
 
 	source.Balance.AmountMinor -= command.Amount.AmountMinor
@@ -287,7 +429,7 @@ func (r *MemoryRepository) TransferTx(
 	}
 
 	// Store all resulting state while holding the same lock.
-	// No other operation using this repository can observe a partial transfer.
+	// Other operations cannot observe a partially completed transfer.
 	r.wallets[source.ID] = source
 	r.wallets[destination.ID] = destination
 	r.transactions[transaction.ID] = transaction

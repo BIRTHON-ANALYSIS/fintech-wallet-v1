@@ -335,4 +335,179 @@ func (r *PostgresRepository) loadTransaction(
 	}
 
 	return result, nil
+
+}
+
+func (r *PostgresRepository) CreateWallet(
+	ctx context.Context,
+	wallet domain.Wallet,
+) (domain.Wallet, error) {
+	if r == nil || r.db == nil {
+		return domain.Wallet{}, errors.New(
+			"PostgreSQL repository is not initialized",
+		)
+	}
+
+	if err := wallet.Validate(); err != nil {
+		return domain.Wallet{}, err
+	}
+
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return domain.Wallet{}, fmt.Errorf(
+			"begin wallet creation: %w", err,
+		)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	// Serialize creation for this user and currency.
+	lockKey := wallet.UserID + ":" + wallet.Currency
+
+	_, err = tx.Exec(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		lockKey,
+	)
+	if err != nil {
+		return domain.Wallet{}, fmt.Errorf(
+			"lock wallet creation: %w", err,
+		)
+	}
+
+	existing, err := scanWallet(tx.QueryRow(ctx, `
+		SELECT id, user_id, currency, balance_minor, status,
+		       created_at, updated_at
+		FROM wallets
+		WHERE user_id = $1 AND currency = $2
+	`, wallet.UserID, wallet.Currency))
+
+	if err == nil {
+		if err := tx.Commit(ctx); err != nil {
+			return domain.Wallet{}, err
+		}
+		return existing, nil
+	}
+
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return domain.Wallet{}, fmt.Errorf(
+			"check existing wallet: %w", err,
+		)
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO wallets (
+			id, user_id, currency, balance_minor, status,
+			created_at, updated_at
+		)
+		VALUES ($1, $2, $3, 0, 'active', $4, $4)
+	`,
+		wallet.ID,
+		wallet.UserID,
+		wallet.Currency,
+		wallet.CreatedAt,
+	)
+	if err != nil {
+		return domain.Wallet{}, fmt.Errorf(
+			"insert wallet: %w", err,
+		)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Wallet{}, fmt.Errorf(
+			"commit wallet creation: %w", err,
+		)
+	}
+
+	return wallet, nil
+}
+
+func (r *PostgresRepository) FindWalletByID(
+	ctx context.Context,
+	walletID string,
+) (domain.Wallet, error) {
+	if r == nil || r.db == nil {
+		return domain.Wallet{}, errors.New(
+			"PostgreSQL repository is not initialized",
+		)
+	}
+
+	wallet, err := scanWallet(r.db.QueryRow(ctx, `
+		SELECT id, user_id, currency, balance_minor, status,
+		       created_at, updated_at
+		FROM wallets
+		WHERE id = $1
+	`, walletID))
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Wallet{}, ports.ErrNotFound
+	}
+	if err != nil {
+		return domain.Wallet{}, fmt.Errorf(
+			"find wallet: %w", err,
+		)
+	}
+
+	return wallet, nil
+}
+
+func (r *PostgresRepository) FindWalletByUserAndCurrency(
+	ctx context.Context,
+	userID string,
+	currency string,
+) (domain.Wallet, error) {
+	if r == nil || r.db == nil {
+		return domain.Wallet{}, errors.New(
+			"PostgreSQL repository is not initialized",
+		)
+	}
+
+	wallet, err := scanWallet(r.db.QueryRow(ctx, `
+		SELECT id, user_id, currency, balance_minor, status,
+		       created_at, updated_at
+		FROM wallets
+		WHERE user_id = $1 AND currency = $2
+	`, userID, currency))
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Wallet{}, ports.ErrNotFound
+	}
+	if err != nil {
+		return domain.Wallet{}, fmt.Errorf(
+			"find wallet by owner and currency: %w", err,
+		)
+	}
+
+	return wallet, nil
+}
+
+type walletScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanWallet(row walletScanner) (domain.Wallet, error) {
+	var wallet domain.Wallet
+	var balanceMinor int64
+	var status string
+
+	err := row.Scan(
+		&wallet.ID,
+		&wallet.UserID,
+		&wallet.Currency,
+		&balanceMinor,
+		&status,
+		&wallet.CreatedAt,
+		&wallet.UpdatedAt,
+	)
+	if err != nil {
+		return domain.Wallet{}, err
+	}
+
+	wallet.Balance = domain.Money{
+		AmountMinor: balanceMinor,
+		Currency:    wallet.Currency,
+	}
+	wallet.Status = domain.WalletStatus(status)
+
+	return wallet, nil
 }

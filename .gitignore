@@ -1,5 +1,5 @@
 # Environment variables
-.env
+Get-Service *postgres* -ErrorAction SilentlyContinue.env
 
 # Virtual environment
 fin/
@@ -23,3 +23,25 @@ media/
 # Test coverage
 .coverage
 htmlcov/
+
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+venv/
+env/
+fin/
+__pycache__/
+*.py[cod]
+*.sqlite3
+
+# Go build outputs
+financial-engine/financial-engine.exe
+financial-engine/*.exe
+
+# Local development files
+.DS_Store
+Thumbs.db

@@ -1,3 +1,4 @@
+from apps.wallets.provisioning import provision_wallet_for_user
 from .models import User
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
@@ -11,55 +12,64 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from .models import User
 
 
+
+from django.db import transaction
+
+from apps.wallets.provisioning import (
+    provision_wallet_for_user,
+)
+
 User = get_user_model()
 
+import logging
+from django.db import transaction
+
+
 class RegisterSerializer(serializers.ModelSerializer):
-    confirm_password = serializers.CharField(
-        write_only=True,
-    )
 
     password = serializers.CharField(
-        write_only=True,    
+        write_only=True,
         min_length=8,
     )
 
     class Meta:
         model = User
         fields = [
-            "first_name",
-            "last_name",
+            "username",
             "email",
-            "phone_number",
             "password",
-            "confirm_password",
         ]
 
-    def validate(self, attrs):
-        password = attrs.get("password")
-        confirm_password = attrs.get("confirm_password")
-
-        if password != confirm_password:
-            raise serializers.ValidationError(
-                {
-                    "confirm_password": "Passwords do not match."
-                }
-            )
-
-        return attrs
-
     def create(self, validated_data):
-        validated_data.pop("confirm_password")
 
         user = User.objects.create_user(
-            username=validated_data["email"],
-            first_name=validated_data["first_name"],
-            last_name=validated_data["last_name"],
+            username=validated_data["username"],
             email=validated_data["email"],
-            phone_number=validated_data["phone_number"],
             password=validated_data["password"],
+            is_active=False,
+        )
+
+        # Existing email verification process.
+        otp = OTPService.create_and_store_otp(user)
+
+        OTPService.send_otp(user, otp)
+
+        # Request wallet creation after the user is committed.
+        transaction.on_commit(
+            lambda: provision_wallet_for_user(
+                user=user,
+                currency="NGN",
+            )
         )
 
         return user
+
+
+
+
+
+
+
 
 
 class UserProfileSerializer(serializers.ModelSerializer):
@@ -154,38 +164,6 @@ class LoginSerializer(TokenObtainPairSerializer):
 
 User = get_user_model()
 
-
-class RegisterSerializer(serializers.ModelSerializer):
-
-    password = serializers.CharField(
-        write_only=True,
-        min_length=8,
-    )
-
-    class Meta:
-        model = User
-        fields = [
-            "username",
-            "email",
-            "password",
-        ]
-
-    def create(self, validated_data):
-
-        user = User.objects.create_user(
-            username=validated_data["username"],
-            email=validated_data["email"],
-            password=validated_data["password"],
-            is_active=False,
-        )
-
-        otp = OTPService.create_and_store_otp(user)
-
-        OTPService.send_otp(user, otp)
-
-        return user
-
-
 class VerifyOTPSerializer(serializers.Serializer):
 
     username = serializers.CharField()
@@ -257,3 +235,7 @@ class ResendOTPSerializer(serializers.Serializer):
         OTPService.send_otp(user, otp)
 
         return attrs
+
+
+
+

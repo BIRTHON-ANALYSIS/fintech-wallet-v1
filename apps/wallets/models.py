@@ -128,3 +128,60 @@ class Transaction(models.Model):
 
 
 
+
+class WalletProvisioning(models.Model):
+
+    class Currency(models.TextChoices):
+        NGN = "NGN", "Nigerian Naira"
+        USD = "USD", "US Dollar"
+        EUR = "EUR", "Euro"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        ACTIVE = "active", "Active"
+        FAILED = "failed", "Failed"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="wallet_provisioning_records",
+    )
+
+    currency = models.CharField(
+        max_length=3,
+        choices=Currency.choices,
+    )
+
+    go_wallet_id = models.CharField(
+        max_length=100,
+        unique=True,
+        null=True,
+        blank=True,
+    )
+
+    status = models.CharField(
+        max_length=10,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+
+    last_error = models.CharField(
+        max_length=500,
+        blank=True,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "currency"],
+                name="unique_user_currency_provisioning",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.user_id} - {self.currency} - {self.status}"
+
+    
