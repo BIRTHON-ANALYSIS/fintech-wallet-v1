@@ -1,40 +1,39 @@
+
 import { NavLink } from "react-router-dom";
 
 const navigation = [
-  { name: "Dashboard", path: "/dashboard" },
-  { name: "My Wallet", path: "/wallet" },
-  { name: "Transactions", path: "/transactions" },
-  { name: "Transfers", path: "/transfers" },
-  { name: "Settings", path: "/settings" },
+  { label: "Overview", path: "/dashboard", icon: "⌂" },
+  { label: "My Wallets", path: "/wallets", icon: "▣" },
+  { label: "Transfers", path: "/transfers", icon: "⇄" },
+  { label: "Transactions", path: "/transactions", icon: "↕" },
+  { label: "FX & Exchange", path: "/exchange", icon: "◎" },
+  { label: "Notifications", path: "/notifications", icon: "♧" },
+  { label: "Security & KYC", path: "/security", icon: "◇" },
+  { label: "Settings", path: "/settings", icon: "⚙" },
 ];
 
-function Sidebar({ onNavigate }) {
+export default function Sidebar() {
   return (
-    <aside className="w-64 shrink-0 min-h-screen bg-slate-950 text-white p-6">
-      <h1 className="text-2xl font-bold mb-10">
-        Fintech<span className="text-blue-400">Wallet</span>
-      </h1>
+    <aside className="dashboard-sidebar">
+      <div className="sidebar-brand">
+        <h2>Fintech Wallet</h2>
+      </div>
 
-      <nav className="space-y-2">
+      <nav>
         {navigation.map((item) => (
           <NavLink
             key={item.path}
             to={item.path}
-            onClick={onNavigate}
+            end={item.path === "/dashboard"}
             className={({ isActive }) =>
-              `block rounded-lg px-4 py-3 transition ${
-                isActive
-                  ? "bg-blue-600 text-white"
-                  : "text-slate-400 hover:bg-slate-800 hover:text-white"
-              }`
+              isActive ? "sidebar-link active" : "sidebar-link"
             }
           >
-            {item.name}
+            <span>{item.icon}</span>
+            {item.label}
           </NavLink>
         ))}
       </nav>
     </aside>
   );
 }
-
-export default Sidebar;

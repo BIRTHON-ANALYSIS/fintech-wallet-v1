@@ -13,11 +13,13 @@ import (
 	"time"
 
 	"financial-engine/internal/database"
+	"financial-engine/internal/httpapi"
+	"financial-engine/internal/service"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type HealthResponse struct {
+type HealthResponse struct {s
 	Status  string `json:"status"`
 	Service string `json:"service"`
 }
@@ -193,3 +195,36 @@ func main() {
 
 	slog.Info("financial engine stopped")
 }
+
+analyticsService := service.NewAnalyticsService(analyticsRepository)	
+
+analyticsHandler := handler.NewAnalyticsHandler(analyticsService)
+
+)
+
+analyticsHandler := httpapi.NewAnalyticsHandler(
+	analyticsService,
+	os.Getenv("FINANCIAL_ENGINE_SECRET"),
+)
+
+mux.HandleFunc(
+	"/internal/v1/analytics/overview",
+	analyticsHandler.GetOverview,
+)
+
+exchangeProvider := exchangerate.NewAPIProvider()
+
+exchangeService := service.NewExchangeRateService(
+    exchangeProvider,
+)
+
+mux.Handle(
+    "POST /internal/v1/exchange/preview",
+    httpapi.InternalAuth(
+        http.HandlerFunc(exchangeHandler.Preview),
+    ),
+)
+
+exchangeHandler := httpapi.NewExchangeHandler(
+    exchangeService,
+)

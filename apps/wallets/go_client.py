@@ -91,7 +91,6 @@ class FinancialEngineClient:
             ) from exc
 
     def create_wallet(self, user_id, currency):
-
         return self._request(
             method="POST",
             path="/internal/v1/wallets",
@@ -99,4 +98,82 @@ class FinancialEngineClient:
                 "user_id": str(user_id),
                 "currency": currency,
             },
+        )   
+   
+   
+def transfer(
+    self,
+    source_wallet_id,
+    destination_wallet_id,
+    amount,
+    currency,
+    idempotency_key,
+):
+    payload = {
+        "source_wallet_id": str(source_wallet_id),
+        "destination_wallet_id": str(destination_wallet_id),
+        "amount": amount,
+        "currency": currency.upper(),
+    }
+
+    headers = {
+        "Idempotency-Key": idempotency_key,
+    }
+
+    return self._request(
+        "POST",
+        "/transfers/",
+        json=payload,
+        headers=headers,
+    )
+    return self._request(
+            method="POST",
+            path="/internal/v1/wallets",
+            payload={
+                "user_id": str(user_id),
+                "currency": currency,
+            },
         )
+
+
+def get_transactions(
+    self,
+    wallet_id,
+    page=1,
+    page_size=20,
+    status=None,
+    transaction_type=None,
+):
+    params = {
+        "page": page,
+        "page_size": page_size,
+    }
+
+    if status:
+        params["status"] = status
+
+    if transaction_type:
+        params["type"] = transaction_type
+
+    return self._request(
+        "GET",
+        f"/wallets/{wallet_id}/transactions/",
+        params=params,
+    )
+
+
+def preview_exchange(
+    self,
+    from_currency,
+    to_currency,
+    amount_minor,
+):
+    return self._request(
+        method="POST",
+        path="/internal/v1/exchange/preview",
+        payload={
+            "from_currency": from_currency,
+            "to_currency": to_currency,
+            "amount_minor": amount_minor,
+        },
+    )
