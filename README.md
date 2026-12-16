@@ -1,6 +1,6 @@
 # Fintech Wallet
 
-A production-oriented fintech wallet portfolio project built with **Django, Go, PostgreSQL, Redis, Vue.js and Python**.
+A production-oriented fintech wallet portfolio project built with **Django, Go, PostgreSQL, Redis, React.js and Python**.
 
 The project explores the engineering principles behind modern digital wallet systems, including secure authentication, wallet management, financial transactions, double-entry bookkeeping, payment-provider integration, transaction verification, idempotency and fraud detection.
 
@@ -20,7 +20,7 @@ The system uses:
 - **Go** for financial transaction processing and wallet operations.
 - **PostgreSQL** for persistent financial data.
 - **Redis** for caching and background-processing support.
-- **Vue.js** for the frontend application.
+- **React.js** for the frontend application.
 - **Python** for fraud detection and risk analysis.
 
 The financial engine is designed to maintain accurate wallet balances, enforce transaction integrity and prevent duplicate financial operations.
@@ -36,10 +36,8 @@ This is a portfolio and demonstration project. It is not a licensed financial in
 | Go (Golang)           | Financial engine and transaction processing      |
 | PostgreSQL            | Relational database and financial persistence    |
 | Redis                 | Caching and background-processing infrastructure |
-| Vue.js 3              | Frontend application                             |
-| Pinia                 | Frontend state management                        |
-| Axios                 | HTTP communication                               |
-| Python / Scikit-learn | Fraud detection and risk analysis                |
+| React.js              | Frontend application                             |
+|| Python / Scikit-learn | Fraud detection and risk analysis                |
 | Docker                | Application containerisation                     |
 | Git / GitHub          | Version control and collaboration                |
 
@@ -48,7 +46,7 @@ This is a portfolio and demonstration project. It is not a licensed financial in
 The application follows a service-oriented architecture with a clear separation between application-level operations and financial processing.
 
 ```text
-                 Vue.js Frontend
+                 React.js Frontend
                         |
                         v
               Django REST Framework
@@ -431,7 +429,7 @@ Deployment instructions and the live application link will be added when product
 | 3     | Django–Go integration                          | Planned                           |
 | 4     | Payment-provider integration                   | Planned                           |
 | 5     | KYC and security workflows                     | Planned                           |
-| 6     | Vue.js frontend                                | Planned                           |
+| 6     | React.js frontend                                | Planned                           |
 | 7     | AI/ML fraud detection                          | Planned                           |
 | 8     | Testing, Docker and production deployment      | Planned                           |
 
