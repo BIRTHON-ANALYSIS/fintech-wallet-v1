@@ -157,7 +157,7 @@ Provider sandbox access, merchant approval and API availability will determine t
 
 ### Frontend
 
-Planned Vue.js application:
+Planned  application:
 
 - Authentication pages.
 - Wallet dashboard.
