@@ -2,6 +2,8 @@ package ports
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"financial-engine/internal/domain"
 )
@@ -24,4 +26,20 @@ type WalletRepository interface {
 		userID string,
 		currency string,
 	) (domain.Wallet, error)
+	ChangeWalletStatus(
+		ctx context.Context,
+		change WalletStatusChange,
+	) (domain.Wallet, error)
 }
+
+type WalletStatusChange struct {
+	WalletID  string
+	NewStatus domain.WalletStatus
+	ChangedAt time.Time
+	ChangedBy string
+	Reason    string
+}
+
+var ErrWalletHasBalance = errors.New(
+	"wallet must have a zero balance before closure",
+)

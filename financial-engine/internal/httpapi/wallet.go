@@ -199,3 +199,112 @@ func (h *WalletHandler) GetWalletByUserAndCurrency(
 // Keep a compile-time reference to the domain wallet type.
 // The service returns domain.Wallet objects.
 var _ domain.Wallet
+
+type changeWalletStatusRequest struct {
+	Status    domain.WalletStatus `json:"status"`
+	ChangedBy string              `json:"changed_by"`
+	Reason    string              `json:"reason"`
+}
+
+func (h *WalletHandler) ChangeStatus(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, walletErrorResponse{
+			Error: "method not allowed",
+		})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+	defer r.Body.Close()
+
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+
+	var input changeWalletStatusRequest
+
+	if err := decoder.Decode(&input); err != nil {
+		writeJSON(w, http.StatusBadRequest, walletErrorResponse{
+			Error: "invalid request body",
+		})
+		return
+	}
+
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, walletErrorResponse{
+			Error: "request must contain one JSON object",
+		})
+		return
+	}
+
+	walletID := strings.TrimSpace(r.PathValue("wallet_id"))
+	input.ChangedBy = strings.TrimSpace(input.ChangedBy)
+	input.Reason = strings.TrimSpace(input.Reason)
+
+	if walletID == "" ||
+		input.ChangedBy == "" ||
+		input.Reason == "" {
+		writeJSON(w, http.StatusBadRequest, walletErrorResponse{
+			Error: "wallet_id, changed_by and reason are required",
+		})
+		return
+	}
+
+	switch input.Status {
+	case domain.WalletActive,
+		domain.WalletFrozen,
+		domain.WalletClosed:
+	default:
+		writeJSON(w, http.StatusBadRequest, walletErrorResponse{
+			Error: "invalid wallet status",
+		})
+		return
+	}
+
+	wallet, err := h.wallets.ChangeWalletStatus(
+		r.Context(),
+		service.ChangeWalletStatusRequest{
+			WalletID:  walletID,
+			NewStatus: input.Status,
+			ChangedBy: input.ChangedBy,
+			Reason:    input.Reason,
+		},
+	)
+
+	if err != nil {
+		switch {
+		case errors.Is(err, ports.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, walletErrorResponse{
+				Error: "wallet not found",
+			})
+
+		case errors.Is(err, ports.ErrWalletHasBalance):
+			writeJSON(w, http.StatusConflict, walletErrorResponse{
+				Error: "wallet must have zero balance before closure",
+			})
+
+		case errors.Is(err, domain.ErrInvalidWalletStatusTransition):
+			writeJSON(w, http.StatusConflict, walletErrorResponse{
+				Error: "wallet status transition is not allowed",
+			})
+
+		default:
+			slog.Error(
+				"wallet status change failed",
+				"wallet_id", walletID,
+				"error", err,
+			)
+
+			writeJSON(w, http.StatusInternalServerError, walletErrorResponse{
+				Error: "wallet status could not be changed",
+			})
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, wallet)
+}

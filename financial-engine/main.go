@@ -14,12 +14,14 @@ import (
 
 	"financial-engine/internal/database"
 	"financial-engine/internal/httpapi"
+	"financial-engine/internal/integration/exchangerate"
+	"financial-engine/internal/repository"
 	"financial-engine/internal/service"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type HealthResponse struct {s
+type HealthResponse struct {
 	Status  string `json:"status"`
 	Service string `json:"service"`
 }
@@ -123,11 +125,11 @@ func main() {
 		port = "8081"
 	}
 
-	// Connect to PostgreSQL before accepting requests.
 	startupCtx, cancelStartup := context.WithTimeout(
 		context.Background(),
 		10*time.Second,
 	)
+
 	pool, err := database.OpenPostgres(startupCtx)
 	cancelStartup()
 
@@ -139,9 +141,104 @@ func main() {
 
 	slog.Info("PostgreSQL connection pool initialized")
 
+	// Shared PostgreSQL repositories.
+	financialRepository := repository.NewPostgresRepository(pool)
+	analyticsRepository := repository.NewAnalyticsPostgresRepository(pool)
+
+	// Core financial services.
+	walletService := service.NewWalletService(financialRepository)
+	transferService := service.NewTransferService(financialRepository)
+	transactionService := service.NewTransactionService(
+		financialRepository,
+	)
+
+	// Analytics service.
+	analyticsService := service.NewAnalyticsService(analyticsRepository)
+
+	// Exchange-rate service.
+	exchangeProvider := exchangerate.NewAPIProvider()
+	exchangeService := service.NewExchangeRateService(exchangeProvider)
+
+	// HTTP handlers.
+	walletHandler := httpapi.NewWalletHandler(walletService)
+	transactionHandler := httpapi.NewTransactionHandler(
+		transactionService,
+	)
+	transferHandler := httpapi.NewTransferHandler(transferService)
+	analyticsHandler := httpapi.NewAnalyticsHandler(
+		analyticsService,
+		os.Getenv("FINANCIAL_ENGINE_SECRET"),
+	)
+	exchangeHandler := httpapi.NewExchangeHandler(exchangeService)
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("/health", healthHandler)
-	mux.HandleFunc("/ready", readinessHandler(pool))
+
+	// Health and readiness endpoints.
+	mux.HandleFunc("GET /health", healthHandler)
+	mux.HandleFunc("GET /ready", readinessHandler(pool))
+
+	// Protected wallet endpoints.
+	mux.Handle(
+		"POST /internal/v1/wallets",
+		httpapi.InternalAuth(http.HandlerFunc(walletHandler.CreateWallet)),
+	)
+
+	mux.Handle(
+		"GET /internal/v1/wallets/{wallet_id}",
+		httpapi.InternalAuth(http.HandlerFunc(walletHandler.GetWallet)),
+	)
+
+	mux.Handle(
+		"GET /internal/v1/users/{user_id}/wallets/{currency}",
+		httpapi.InternalAuth(
+			http.HandlerFunc(walletHandler.GetWalletByUserAndCurrency),
+		),
+	)
+
+	// Protected transfer endpoint.
+	mux.Handle(
+		"POST /internal/v1/transfers",
+		httpapi.InternalAuth(transferHandler),
+	)
+
+	// Analytics uses its own X-Internal-Service-Token authentication.
+	mux.HandleFunc(
+		"GET /internal/v1/analytics/overview",
+		analyticsHandler.GetOverview,
+	)
+
+	// Protected exchange-rate preview endpoint.
+	mux.Handle(
+		"POST /internal/v1/exchange/preview",
+		httpapi.InternalAuth(
+			http.HandlerFunc(exchangeHandler.Preview),
+		),
+	)
+
+	mux.Handle(
+		"POST /internal/v1/wallets/{wallet_id}/status",
+		httpapi.InternalAuth(
+			http.HandlerFunc(walletHandler.ChangeStatus),
+		),
+	)
+	// Protected transaction history endpoints.
+	mux.Handle(
+		"GET /internal/v1/wallets/{wallet_id}/transactions",
+		httpapi.InternalAuth(
+			http.HandlerFunc(
+				transactionHandler.ListWalletTransactions,
+			),
+		),
+	)
+
+	mux.Handle(
+		"GET /internal/v1/wallets/{wallet_id}/transactions/{transaction_id}",
+		httpapi.InternalAuth(
+			http.HandlerFunc(
+				transactionHandler.GetWalletTransaction,
+			),
+		),
+	)
 
 	server := &http.Server{
 		Addr:              ":" + port,
@@ -167,7 +264,6 @@ func main() {
 	case err := <-serverErrors:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("financial engine failed", "error", err)
-			os.Exit(1)
 		}
 
 	case sig := <-shutdownSignal:
@@ -195,36 +291,3 @@ func main() {
 
 	slog.Info("financial engine stopped")
 }
-
-analyticsService := service.NewAnalyticsService(analyticsRepository)	
-
-analyticsHandler := handler.NewAnalyticsHandler(analyticsService)
-
-)
-
-analyticsHandler := httpapi.NewAnalyticsHandler(
-	analyticsService,
-	os.Getenv("FINANCIAL_ENGINE_SECRET"),
-)
-
-mux.HandleFunc(
-	"/internal/v1/analytics/overview",
-	analyticsHandler.GetOverview,
-)
-
-exchangeProvider := exchangerate.NewAPIProvider()
-
-exchangeService := service.NewExchangeRateService(
-    exchangeProvider,
-)
-
-mux.Handle(
-    "POST /internal/v1/exchange/preview",
-    httpapi.InternalAuth(
-        http.HandlerFunc(exchangeHandler.Preview),
-    ),
-)
-
-exchangeHandler := httpapi.NewExchangeHandler(
-    exchangeService,
-)

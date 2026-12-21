@@ -2,32 +2,35 @@
 import json
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from urllib.parse import urlencode
 
 from django.conf import settings
 
 
 class FinancialEngineError(Exception):
-    """Raised when communication with Go fails."""
+    """Raised when communication with the Go financial engine fails."""
+
+    def __init__(self, message, status_code=None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class FinancialEngineClient:
-
     def __init__(self):
-
-        self.base_url = settings.FINANCIAL_ENGINE_BASE_URL
-
-        self.service_token = (
-            settings.FINANCIAL_ENGINE_SERVICE_TOKEN
-        )
+        self.base_url = settings.FINANCIAL_ENGINE_BASE_URL.rstrip("/")
+        self.service_token = settings.FINANCIAL_ENGINE_SERVICE_TOKEN
 
         if not self.service_token:
             raise FinancialEngineError(
                 "Financial engine service token is not configured."
             )
 
-    def _request(self, method, path, payload=None):
-
+    def _request(self, method, path, payload=None, params=None,
+                 idempotency_key=None):
         url = f"{self.base_url}{path}"
+
+        if params:
+            url = f"{url}?{urlencode(params)}"
 
         headers = {
             "Content-Type": "application/json",
@@ -35,8 +38,10 @@ class FinancialEngineClient:
             "Authorization": f"Bearer {self.service_token}",
         }
 
-        body = None
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
 
+        body = None
         if payload is not None:
             body = json.dumps(payload).encode("utf-8")
 
@@ -44,48 +49,30 @@ class FinancialEngineClient:
             url=url,
             data=body,
             headers=headers,
-            method=method,
+            method=method.upper(),
         )
 
         try:
-
-            with urlopen(request, timeout=5) as response:
-
-                response_body = (
-                    response.read().decode("utf-8")
-                )
-
+            with urlopen(request, timeout=10) as response:
+                response_body = response.read().decode("utf-8")
                 if not response_body:
                     return {}
-
                 return json.loads(response_body)
 
         except HTTPError as exc:
-
-            error_body = exc.read().decode(
-                "utf-8",
-                errors="replace",
-            )
-
+            error_body = exc.read().decode("utf-8", errors="replace")
             raise FinancialEngineError(
-                f"Go returned HTTP {exc.code}: "
-                f"{error_body[:300]}"
+                f"Financial engine returned HTTP {exc.code}: "
+                f"{error_body[:300]}",
+                status_code=exc.code,
             ) from exc
 
-        except URLError as exc:
-
+        except (URLError, TimeoutError, OSError) as exc:
             raise FinancialEngineError(
                 "Could not connect to the Go financial engine."
             ) from exc
 
-        except (TimeoutError, OSError) as exc:
-
-            raise FinancialEngineError(
-                "Connection to the Go financial engine failed."
-            ) from exc
-
         except json.JSONDecodeError as exc:
-
             raise FinancialEngineError(
                 "Go returned an invalid JSON response."
             ) from exc
@@ -96,84 +83,45 @@ class FinancialEngineClient:
             path="/internal/v1/wallets",
             payload={
                 "user_id": str(user_id),
-                "currency": currency,
-            },
-        )   
-   
-   
-def transfer(
-    self,
-    source_wallet_id,
-    destination_wallet_id,
-    amount,
-    currency,
-    idempotency_key,
-):
-    payload = {
-        "source_wallet_id": str(source_wallet_id),
-        "destination_wallet_id": str(destination_wallet_id),
-        "amount": amount,
-        "currency": currency.upper(),
-    }
-
-    headers = {
-        "Idempotency-Key": idempotency_key,
-    }
-
-    return self._request(
-        "POST",
-        "/transfers/",
-        json=payload,
-        headers=headers,
-    )
-    return self._request(
-            method="POST",
-            path="/internal/v1/wallets",
-            payload={
-                "user_id": str(user_id),
-                "currency": currency,
+                "currency": currency.upper(),
             },
         )
 
+    def transfer(
+        self,
+        source_wallet_id,
+        destination_wallet_id,
+        amount_minor,
+        currency,
+        idempotency_key,
+        description="",
+    ):
+        return self._request(
+            method="POST",
+            path="/internal/v1/transfers",
+            payload={
+                "source_wallet_id": str(source_wallet_id),
+                "destination_wallet_id": str(destination_wallet_id),
+                "amount_minor": amount_minor,
+                "currency": currency.upper(),
+                "idempotency_key": idempotency_key,
+                "description": description,
+            },
+            idempotency_key=idempotency_key,
+        )
 
-def get_transactions(
-    self,
-    wallet_id,
-    page=1,
-    page_size=20,
-    status=None,
-    transaction_type=None,
-):
-    params = {
-        "page": page,
-        "page_size": page_size,
-    }
-
-    if status:
-        params["status"] = status
-
-    if transaction_type:
-        params["type"] = transaction_type
-
-    return self._request(
-        "GET",
-        f"/wallets/{wallet_id}/transactions/",
-        params=params,
-    )
-
-
-def preview_exchange(
-    self,
-    from_currency,
-    to_currency,
-    amount_minor,
-):
-    return self._request(
-        method="POST",
-        path="/internal/v1/exchange/preview",
-        payload={
-            "from_currency": from_currency,
-            "to_currency": to_currency,
-            "amount_minor": amount_minor,
-        },
-    )
+    def preview_exchange(
+        self,
+        from_currency,
+        to_currency,
+        amount_minor,
+    ):
+        return self._request(
+            method="POST",
+            path="/internal/v1/exchange/preview",
+            payload={
+                "from_currency": from_currency.upper(),
+                "to_currency": to_currency.upper(),
+                "amount_minor": amount_minor,
+            },
+        )

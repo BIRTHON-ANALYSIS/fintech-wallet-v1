@@ -511,3 +511,124 @@ func scanWallet(row walletScanner) (domain.Wallet, error) {
 
 	return wallet, nil
 }
+
+func (r *PostgresRepository) ChangeWalletStatus(
+	ctx context.Context,
+	change ports.WalletStatusChange,
+) (domain.Wallet, error) {
+	var zero domain.Wallet
+
+	if r == nil || r.db == nil {
+		return zero, errors.New(
+			"PostgreSQL repository is not initialized",
+		)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+
+	change.WalletID = strings.TrimSpace(change.WalletID)
+	change.ChangedBy = strings.TrimSpace(change.ChangedBy)
+	change.Reason = strings.TrimSpace(change.Reason)
+
+	if change.WalletID == "" ||
+		change.ChangedBy == "" ||
+		change.Reason == "" {
+		return zero, errors.New(
+			"wallet ID, actor and reason are required",
+		)
+	}
+
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return zero, fmt.Errorf(
+			"begin wallet status change: %w", err,
+		)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	// Lock the wallet so a concurrent transfer cannot change
+	// its balance while we are deciding whether it can be closed.
+	wallet, err := scanWallet(tx.QueryRow(ctx, `
+		SELECT id, user_id, currency, balance_minor, status,
+		       created_at, updated_at
+		FROM wallets
+		WHERE id = $1
+		FOR UPDATE
+	`, change.WalletID))
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return zero, ports.ErrNotFound
+	}
+
+	if err != nil {
+		return zero, fmt.Errorf(
+			"load wallet for status change: %w", err,
+		)
+	}
+
+	if err := wallet.CanTransitionTo(change.NewStatus); err != nil {
+		return zero, err
+	}
+
+	// A wallet cannot be closed while it holds money.
+	if change.NewStatus == domain.WalletClosed &&
+		wallet.Balance.AmountMinor != 0 {
+		return zero, ports.ErrWalletHasBalance
+	}
+
+	now := time.Now().UTC()
+
+	_, err = tx.Exec(ctx, `
+		UPDATE wallets
+		SET status = $1, updated_at = $2
+		WHERE id = $3
+	`,
+		string(change.NewStatus),
+		now,
+		wallet.ID,
+	)
+	if err != nil {
+		return zero, fmt.Errorf(
+			"update wallet status: %w", err,
+		)
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO wallet_status_history (
+			wallet_id,
+			previous_status,
+			new_status,
+			changed_by,
+			reason,
+			created_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`,
+		wallet.ID,
+		string(wallet.Status),
+		string(change.NewStatus),
+		change.ChangedBy,
+		change.Reason,
+		now,
+	)
+	if err != nil {
+		return zero, fmt.Errorf(
+			"record wallet status history: %w", err,
+		)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return zero, fmt.Errorf(
+			"commit wallet status change: %w", err,
+		)
+	}
+
+	wallet.Status = change.NewStatus
+	wallet.UpdatedAt = now
+
+	return wallet, nil
+}

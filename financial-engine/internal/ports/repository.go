@@ -13,6 +13,22 @@ var (
 	ErrIdempotencyConflict = errors.New("idempotency key reused with different request")
 	ErrWalletNotActive     = errors.New("wallet is not active")
 	ErrCurrencyMismatch    = errors.New("currency mismatch")
+
+	ErrInvalidOperationState = errors.New(
+		"transaction is not in a valid state for this operation",
+	)
+
+	ErrProviderEventConflict = errors.New(
+		"provider event has already been used",
+	)
+
+	ErrProviderReferenceConflict = errors.New(
+		"provider reference has already been used",
+	)
+
+	ErrAmountMismatch = errors.New(
+		"settlement amount does not match transaction amount",
+	)
 )
 
 // Repository defines the persistence operations required by the service.
