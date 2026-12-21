@@ -109,6 +109,11 @@ func (h *TransferHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, ports.ErrConcurrentTransaction):
+			w.Header().Set("Retry-After", "1")
+			writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+				Error: "transfer temporarily conflicted with another transaction; retry using the same idempotency key",
+			})
 		case errors.Is(err, domain.ErrInsufficientFunds),
 			errors.Is(err, ports.ErrInsufficientFunds):
 			writeJSON(w, http.StatusUnprocessableEntity, errorResponse{

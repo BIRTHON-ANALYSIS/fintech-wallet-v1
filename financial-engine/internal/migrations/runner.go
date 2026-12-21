@@ -5,16 +5,16 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-//go:embed 001_init.sql
+//go:embed *.sql
 var migrationFiles embed.FS
-
-const initialMigration = "001_init.sql"
 
 func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {
@@ -25,11 +25,8 @@ func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 	if err != nil {
 		return fmt.Errorf("begin migration transaction: %w", err)
 	}
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
+	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Create a migration history table. This is safe to run repeatedly.
 	_, err = tx.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version TEXT PRIMARY KEY,
@@ -40,51 +37,74 @@ func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("create migration history: %w", err)
 	}
 
-	var alreadyApplied bool
-	err = tx.QueryRow(
-		ctx,
-		`SELECT EXISTS (
-			SELECT 1 FROM schema_migrations WHERE version = $1
-		)`,
-		initialMigration,
-	).Scan(&alreadyApplied)
-
+	// Prevent concurrent migration runners.
+	_, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(741852963)`)
 	if err != nil {
-		return fmt.Errorf("check migration history: %w", err)
+		return fmt.Errorf("acquire migration lock: %w", err)
 	}
 
-	if alreadyApplied {
-		return tx.Commit(ctx)
-	}
-
-	sqlBytes, err := migrationFiles.ReadFile(initialMigration)
+	entries, err := fs.ReadDir(migrationFiles, ".")
 	if err != nil {
-		return fmt.Errorf("read migration %s: %w", initialMigration, err)
+		return fmt.Errorf("read migration directory: %w", err)
 	}
 
-	sql := strings.TrimSpace(string(sqlBytes))
-	if sql == "" {
-		return fmt.Errorf("migration %s is empty", initialMigration)
+	var files []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() &&
+			strings.HasSuffix(name, ".sql") {
+			files = append(files, name)
+		}
 	}
+	sort.Strings(files)
 
-	// Execute the schema and migration record in one transaction.
-	// The migration SQL must be trusted application code.
-	_, err = tx.Exec(ctx, sql)
-	if err != nil {
-		return fmt.Errorf("execute migration %s: %w", initialMigration, err)
-	}
+	for _, name := range files {
+		var applied bool
 
-	_, err = tx.Exec(
-		ctx,
-		`INSERT INTO schema_migrations (version) VALUES ($1)`,
-		initialMigration,
-	)
-	if err != nil {
-		return fmt.Errorf("record migration %s: %w", initialMigration, err)
+		err = tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1
+				FROM schema_migrations
+				WHERE version = $1
+			)
+		`, name).Scan(&applied)
+
+		if err != nil {
+			return fmt.Errorf("check migration %s: %w", name, err)
+		}
+
+		if applied {
+			fmt.Printf("SKIPPED: %s\n", name)
+			continue
+		}
+
+		sqlBytes, err := migrationFiles.ReadFile(name)
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", name, err)
+		}
+
+		sql := strings.TrimSpace(string(sqlBytes))
+		if sql == "" {
+			return fmt.Errorf("migration %s is empty", name)
+		}
+
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			return fmt.Errorf("execute migration %s: %w", name, err)
+		}
+
+		_, err = tx.Exec(ctx, `
+			INSERT INTO schema_migrations (version)
+			VALUES ($1)
+		`, name)
+		if err != nil {
+			return fmt.Errorf("record migration %s: %w", name, err)
+		}
+
+		fmt.Printf("APPLIED: %s\n", name)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit migration %s: %w", initialMigration, err)
+		return fmt.Errorf("commit migrations: %w", err)
 	}
 
 	return nil

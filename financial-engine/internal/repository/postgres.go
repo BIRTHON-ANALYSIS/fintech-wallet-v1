@@ -12,6 +12,7 @@ import (
 	"financial-engine/internal/ports"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -26,7 +27,22 @@ func NewPostgresRepository(db *pgxpool.Pool) *PostgresRepository {
 func (r *PostgresRepository) TransferTx(
 	ctx context.Context,
 	cmd ports.TransferCommand,
-) (domain.Transaction, error) {
+) (result domain.Transaction, retErr error) {
+
+	defer func() {
+		var pgErr *pgconn.PgError
+
+		if errors.As(retErr, &pgErr) {
+			switch pgErr.Code {
+			case "40001", "40P01":
+				retErr = fmt.Errorf(
+					"%w: %s",
+					ports.ErrConcurrentTransaction,
+					pgErr.Code,
+				)
+			}
+		}
+	}()
 	var zero domain.Transaction
 
 	if r == nil || r.db == nil {
@@ -69,17 +85,27 @@ func (r *PostgresRepository) TransferTx(
 
 	// Reserve the idempotency key. Concurrent requests using the same key
 	// cannot both execute the transfer.
+
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO idempotency_records
 			(idempotency_key, request_hash, transaction_id, status, created_at, expires_at)
 		VALUES ($1, $2, $3, 'processing', NOW(), $4)
-		ON CONFLICT (idempotency_key) DO NOTHING
+		ON CONFLICT (idempotency_key)
+		DO UPDATE SET
+			request_hash = EXCLUDED.request_hash,
+			transaction_id = EXCLUDED.transaction_id,
+			status = 'processing',
+			created_at = NOW(),
+			expires_at = EXCLUDED.expires_at
+		WHERE idempotency_records.expires_at IS NOT NULL
+		  AND idempotency_records.expires_at <= NOW()
 	`,
 		cmd.Idempotency.Key,
 		cmd.Idempotency.RequestHash,
 		cmd.TransactionID,
 		cmd.Idempotency.ExpiresAt,
 	)
+
 	if err != nil {
 		return zero, fmt.Errorf("reserve idempotency key: %w", err)
 	}
@@ -226,6 +252,63 @@ func (r *PostgresRepository) TransferTx(
 	`, cmd.Amount.AmountMinor, cmd.DestWalletID)
 	if err != nil {
 		return zero, fmt.Errorf("credit destination wallet: %w", err)
+	}
+
+	// Validate the exact ledger direction before inserting anything.
+	seenDebit := false
+	seenCredit := false
+
+	for _, entry := range cmd.Entries {
+		if entry.TransactionID != cmd.TransactionID ||
+			entry.AmountMinor != cmd.Amount.AmountMinor ||
+			entry.Currency != cmd.Amount.Currency {
+			return zero, errors.New("ledger entry does not match transfer")
+		}
+
+		switch {
+		case entry.Side == domain.Debit &&
+			entry.AccountID == cmd.SourceWalletID:
+			if seenDebit {
+				return zero, errors.New("duplicate source debit entry")
+			}
+			seenDebit = true
+
+		case entry.Side == domain.Credit &&
+			entry.AccountID == cmd.DestWalletID:
+			if seenCredit {
+				return zero, errors.New("duplicate destination credit entry")
+			}
+			seenCredit = true
+
+		default:
+			return zero, errors.New("invalid transfer ledger entry mapping")
+		}
+	}
+
+	if !seenDebit || !seenCredit {
+		return zero, errors.New(
+			"transfer requires one source debit and one destination credit",
+		)
+	}
+
+	// Insert the validated ledger entries.
+	for _, entry := range cmd.Entries {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO ledger_entries
+				(id, transaction_id, account_id, side, amount_minor,
+				 currency, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, NOW())
+		`,
+			entry.ID,
+			entry.TransactionID,
+			entry.AccountID,
+			string(entry.Side),
+			entry.AmountMinor,
+			entry.Currency,
+		)
+		if err != nil {
+			return zero, fmt.Errorf("insert ledger entry: %w", err)
+		}
 	}
 
 	for _, entry := range cmd.Entries {
