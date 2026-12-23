@@ -297,20 +297,27 @@ func (r *MemoryRepository) TransferTx(
 	defer r.mu.Unlock()
 
 	// Check idempotency before processing a new transfer.
+
 	if existing, found := r.idempotency[command.Idempotency.Key]; found {
-		if existing.RequestHash != command.Idempotency.RequestHash {
-			return domain.Transaction{}, ports.ErrIdempotencyConflict
-		}
-
-		if existing.Status == domain.IdempotencyCompleted &&
-			existing.TransactionID != "" {
-			transaction, exists := r.transactions[existing.TransactionID]
-			if exists {
-				return transaction, nil
+		// An expired record no longer blocks a new request.
+		if !existing.ExpiresAt.IsZero() &&
+			!existing.ExpiresAt.After(time.Now().UTC()) {
+			delete(r.idempotency, command.Idempotency.Key)
+		} else {
+			if existing.RequestHash != command.Idempotency.RequestHash {
+				return domain.Transaction{}, ports.ErrIdempotencyConflict
 			}
-		}
 
-		return domain.Transaction{}, domain.ErrDuplicateRequest
+			if existing.Status == domain.IdempotencyCompleted &&
+				existing.TransactionID != "" {
+				transaction, exists := r.transactions[existing.TransactionID]
+				if exists {
+					return transaction, nil
+				}
+			}
+
+			return domain.Transaction{}, domain.ErrDuplicateRequest
+		}
 	}
 
 	source, sourceExists := r.wallets[command.SourceWalletID]

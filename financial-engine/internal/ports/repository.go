@@ -8,11 +8,12 @@ import (
 )
 
 var (
-	ErrNotFound            = errors.New("record not found")
-	ErrInsufficientFunds   = errors.New("insufficient funds")
-	ErrIdempotencyConflict = errors.New("idempotency key reused with different request")
-	ErrWalletNotActive     = errors.New("wallet is not active")
-	ErrCurrencyMismatch    = errors.New("currency mismatch")
+	ErrNotFound              = errors.New("record not found")
+	ErrInsufficientFunds     = errors.New("insufficient funds")
+	ErrIdempotencyConflict   = errors.New("idempotency key reused with different request")
+	ErrWalletNotActive       = errors.New("wallet is not active")
+	ErrCurrencyMismatch      = errors.New("currency mismatch")
+	ErrConcurrentTransaction = errors.New("concurrent transaction conflict")
 
 	ErrInvalidOperationState = errors.New(
 		"transaction is not in a valid state for this operation",

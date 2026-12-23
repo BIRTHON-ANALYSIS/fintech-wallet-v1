@@ -3,13 +3,12 @@ package repository
 import (
 	"context"
 	"errors"
+	"financial-engine/internal/domain"
+	"financial-engine/internal/ports"
 	"fmt"
 	"math"
 	"strings"
 	"time"
-
-	"financial-engine/internal/domain"
-	"financial-engine/internal/ports"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
