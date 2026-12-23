@@ -22,8 +22,6 @@ var (
 	ErrPaymentMismatch       = errors.New("provider payment details do not match deposit")
 )
 
-// PaystackClient is the provider contract required by DepositService.
-// Implement these methods in the Paystack integration package.
 type PaystackClient interface {
 	InitializeTransaction(
 		ctx context.Context,
@@ -58,12 +56,12 @@ type PaystackVerificationResult struct {
 }
 
 type DepositService struct {
-	repository ports.PaymentRepository
+	repository ports.DepositRepository
 	paystack   PaystackClient
 }
 
 func NewDepositService(
-	repository ports.PaymentRepository,
+	repository ports.DepositRepository,
 	paystack PaystackClient,
 ) *DepositService {
 	return &DepositService{
@@ -73,8 +71,6 @@ func NewDepositService(
 }
 
 type InitializeDepositRequest struct {
-	// WalletID must come from trusted authenticated request context.
-	// Never accept it directly from an untrusted public request body.
 	WalletID       string
 	Email          string
 	Amount         domain.Money
@@ -181,8 +177,6 @@ func (s *DepositService) Initialize(
 		return result, fmt.Errorf("create pending deposit: %w", err)
 	}
 
-	// Do not create a second provider payment if this is an idempotent retry.
-	// The repository must return the existing transaction for completed keys.
 	if transaction.ID != transactionID {
 		return result, errors.New(
 			"deposit already exists; retrieve its existing payment session",
@@ -199,14 +193,14 @@ func (s *DepositService) Initialize(
 		},
 	)
 	if err != nil {
-		// The deposit remains pending because a network error does not prove
-		// that Paystack failed to initialize the payment.
 		return result, fmt.Errorf("initialize Paystack payment: %w", err)
 	}
 
 	if initialized.Reference != transaction.Reference ||
 		strings.TrimSpace(initialized.AuthorizationURL) == "" {
-		return result, errors.New("Paystack returned an invalid initialization response")
+		return result, errors.New(
+			"Paystack returned an invalid initialization response",
+		)
 	}
 
 	return InitializeDepositResult{
@@ -228,7 +222,9 @@ func (s *DepositService) Verify(
 	request VerifyDepositRequest,
 ) (domain.Transaction, error) {
 	if s == nil || s.repository == nil || s.paystack == nil {
-		return domain.Transaction{}, errors.New("deposit service is not configured")
+		return domain.Transaction{}, errors.New(
+			"deposit service is not configured",
+		)
 	}
 
 	walletID := strings.TrimSpace(request.WalletID)
@@ -238,48 +234,87 @@ func (s *DepositService) Verify(
 		return domain.Transaction{}, ErrInvalidDepositRequest
 	}
 
-	verified, err := s.paystack.VerifyTransaction(ctx, reference)
+	transaction, err := s.repository.FindDepositByReference(
+		ctx,
+		walletID,
+		reference,
+	)
 	if err != nil {
-		return domain.Transaction{}, fmt.Errorf("verify Paystack payment: %w", err)
+		return domain.Transaction{}, err
 	}
 
-	if verified.Reference != reference ||
-		verified.Currency != "NGN" {
-		return domain.Transaction{}, ErrPaymentMismatch
+	return s.verifyAndConfirm(ctx, transaction)
+}
+
+func (s *DepositService) VerifyWebhook(
+	ctx context.Context,
+	reference string,
+) (domain.Transaction, error) {
+	if s == nil || s.repository == nil || s.paystack == nil {
+		return domain.Transaction{}, errors.New(
+			"deposit service is not configured",
+		)
 	}
 
-	if verified.Status != "success" {
+	reference = strings.TrimSpace(reference)
+
+	if reference == "" {
+		return domain.Transaction{}, ErrInvalidDepositRequest
+	}
+
+	transaction, err := s.repository.FindDepositByProviderReference(
+		ctx,
+		reference,
+	)
+	if err != nil {
+		return domain.Transaction{}, err
+	}
+
+	return s.verifyAndConfirm(ctx, transaction)
+}
+
+func (s *DepositService) verifyAndConfirm(
+	ctx context.Context,
+	transaction domain.Transaction,
+) (domain.Transaction, error) {
+	verified, err := s.paystack.VerifyTransaction(
+		ctx,
+		transaction.Reference,
+	)
+	if err != nil {
+		return domain.Transaction{}, fmt.Errorf(
+			"verify Paystack payment: %w",
+			err,
+		)
+	}
+
+	if !strings.EqualFold(verified.Status, "success") {
 		return domain.Transaction{}, ErrPaymentNotSuccessful
 	}
 
-	if verified.Amount <= 0 {
+	if verified.Reference != transaction.Reference ||
+		verified.Amount != transaction.Amount.AmountMinor ||
+		!strings.EqualFold(
+			verified.Currency,
+			transaction.Amount.Currency,
+		) {
 		return domain.Transaction{}, ErrPaymentMismatch
 	}
 
 	eventID := strings.TrimSpace(verified.EventID)
 	if eventID == "" {
-		// Stable fallback for repeated server-side verification.
-		eventID = "verify:" + reference
+		eventID = "verify:" + transaction.Reference
 	}
 
-	// ConfirmDeposit must atomically:
-	// 1. lock and validate the pending deposit and wallet;
-	// 2. compare provider amount with the stored transaction amount;
-	// 3. deduplicate the provider event;
-	// 4. post balanced ledger entries;
-	// 5. update the wallet balance;
-	// 6. mark the transaction succeeded.
 	return s.repository.ConfirmDeposit(
 		ctx,
 		ports.ConfirmDepositCommand{
-			WalletID:          walletID,
+			TransactionID:     transaction.ID,
+			WalletID:          transaction.DestWalletID,
 			Provider:          paystackProvider,
-			ProviderReference: reference,
+			ProviderReference: transaction.Reference,
 			ProviderEventID:   eventID,
-			Amount: domain.Money{
-				AmountMinor: verified.Amount,
-				Currency:    verified.Currency,
-			},
+			Amount:            transaction.Amount,
 		},
 	)
 }

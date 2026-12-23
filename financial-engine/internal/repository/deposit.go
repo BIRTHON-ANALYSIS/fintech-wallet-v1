@@ -21,6 +21,80 @@ type DepositRepository interface {
 	FailDeposit(context.Context, ports.FailDepositCommand) (domain.Transaction, error)
 }
 
+func (r *PostgresRepository) FindDepositByReference(
+	ctx context.Context,
+	walletID string,
+	reference string,
+) (domain.Transaction, error) {
+	var zero domain.Transaction
+
+	walletID = strings.TrimSpace(walletID)
+	reference = strings.TrimSpace(reference)
+
+	if walletID == "" || reference == "" {
+		return zero, errors.New("wallet ID and deposit reference are required")
+	}
+
+	if r == nil || r.db == nil {
+		return zero, errors.New("PostgreSQL repository is not initialized")
+	}
+
+	var transactionID string
+
+	err := r.db.QueryRow(ctx, `
+		SELECT id
+		FROM financial_transactions
+		WHERE reference = $1
+		  AND destination_wallet_id = $2
+		  AND type = 'deposit'
+		  AND provider = 'paystack'
+	`, reference, walletID).Scan(&transactionID)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return zero, ports.ErrNotFound
+	}
+	if err != nil {
+		return zero, fmt.Errorf("find wallet deposit: %w", err)
+	}
+
+	return r.loadTransaction(ctx, r.db, transactionID)
+}
+
+func (r *PostgresRepository) FindDepositByProviderReference(
+	ctx context.Context,
+	reference string,
+) (domain.Transaction, error) {
+	var zero domain.Transaction
+
+	reference = strings.TrimSpace(reference)
+	if reference == "" {
+		return zero, errors.New("deposit reference is required")
+	}
+
+	if r == nil || r.db == nil {
+		return zero, errors.New("PostgreSQL repository is not initialized")
+	}
+
+	var transactionID string
+
+	err := r.db.QueryRow(ctx, `
+		SELECT id
+		FROM financial_transactions
+		WHERE reference = $1
+		  AND type = 'deposit'
+		  AND provider = 'paystack'
+	`, reference).Scan(&transactionID)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return zero, ports.ErrNotFound
+	}
+	if err != nil {
+		return zero, fmt.Errorf("find deposit by provider reference: %w", err)
+	}
+
+	return r.loadTransaction(ctx, r.db, transactionID)
+}
+
 func (r *PostgresRepository) CreateDeposit(
 	ctx context.Context,
 	cmd ports.CreateDepositCommand,
